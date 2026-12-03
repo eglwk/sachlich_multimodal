@@ -184,6 +184,10 @@ def get_download_link():
 
 
 def load_chat_history_from_seafile():
+    is_first_message = not any(
+    msg.get("role") == "user"
+    for msg in chat_history
+)
     download_link = get_download_link()
     if not download_link:
         return []
@@ -688,6 +692,10 @@ def send():
         })
 
         reply = ask_mistral(model_history, final_reply=is_final_reply)
+        show_video = (
+    is_first_message
+    and "Schau dir dazu bitte dieses kurze Video an." in reply
+)
 
         # Originalnachrichten speichern
         chat_history.append({
@@ -711,11 +719,13 @@ def send():
             session["chat_ended"] = True
 
         return jsonify({
-            "reply": reply,
-            "vp_id": get_current_vp(),
-            "ended": is_final_reply,
-            "time_left": get_remaining_chat_seconds()
-        })
+    "reply": reply,
+    "vp_id": get_current_vp(),
+    "ended": is_final_reply,
+    "time_left": get_remaining_chat_seconds(),
+    "show_video": show_video,
+    "video_url": "/static/videos/sachlich.mp4" if show_video else None
+})
 
     except Exception as e:
         print("Fehler:", repr(e))
