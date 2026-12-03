@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>POLIBOT</title><link rel="stylesheet" href="{{ url_for('static', filename='polibot.css') }}"><style>.chat-brand{min-width:0;margin-left:20px;display:flex;flex-direction:column;justify-content:center}.page header .chat-brand h1{margin:0;line-height:1.1}.participant-label{font-size:12px;line-height:1.2;color:#302d2a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}@media(max-width:600px){.chat-brand{margin-left:10px}.page header .chat-brand h1{font-size:18px}.participant-label{font-size:11px}}</style></head>
+<body>
+<div class="start-page" id="start"><header class="start-header"><h1>POLIBOT</h1></header><div class="start-content"><div class="start-card">
+<h2>Bereit für das Gespräch?</h2><p class="start-description">Im nächsten Schritt beginnst du ein Gespräch mit POLIBOT.</p>
+<div class="start-info"><div class="start-info-item"><span>◷</span><p>Für das Gespräch stehen dir 6 Minuten und 30 Sekunden zur Verfügung.</p></div><div class="start-info-item"><span>▤</span><p>Du kannst deine Nachrichten frei formulieren.</p></div><div class="start-info-item"><span>?</span><p>Über das Fragezeichen erhältst du jederzeit Hilfe.</p></div></div>
+<button class="start-button" id="begin">Gespräch starten →</button><p class="start-note">Die Zeit beginnt erst nach dem Start.</p><p id="start-error" class="status-error" role="alert"></p></div></div></div>
+<div class="page" id="page" hidden><header><div class="chat-brand"><h1>POLIBOT</h1></div><div class="header-right"><button class="timer" type="button" aria-label="Verbleibende Zeit"><span>⏱</span><div><strong id="clock">06:30</strong><small>Verbleibende Zeit</small></div></button><button class="help" id="help" aria-label="Hilfe">?</button></div></header>
+<div id="participant-id" role="status" style="display:block;flex:0 0 auto;min-height:28px;padding:5px 16px;background:#EDE9E3;color:#302D2A;font:600 14px/18px Arial,sans-serif;overflow-wrap:anywhere;">VP-ID: wird geladen</div>
+<main><div class="chat" id="chat" role="log" aria-live="polite"></div></main>
+<footer><form class="input-container" id="form"><input id="message" placeholder="Hier tippen..." aria-label="Nachricht" autocomplete="off"><button id="send" type="submit" aria-label="Nachricht senden">➤</button></form><div class="continue-container" id="continue-box" hidden><button class="continue-button" id="continue">Weiter zur Studie →</button></div></footer>
+</div>
+<div class="help-overlay" id="overlay" hidden><div class="help-popup" role="dialog" aria-modal="true" aria-label="Hilfe"><button class="help-close" id="close" aria-label="Hilfe schließen">×</button><h2>Hilfe</h2><p>So funktioniert der Chat: Schreibe deine Nachricht in das Eingabefeld und sende sie mit dem Pfeil ab.</p><p>Die verbleibende Zeit wird dir oben rechts angezeigt.</p></div></div>
+<script>
+const $ = id => document.getElementById(id);
+let deadline=0, busy=false, ended=false, interval, redirectTimer;
+let videoPending=false;
+const surveyUrl={{ survey_url|tojson }};
+function add(role,text){const bubble=document.createElement('div');bubble.className=role==='user'?'user-message':'bot-message';bubble.textContent=role==='user'?text:String(text ?? '').trim();let node=bubble;if(role!=='user'){node=document.createElement('div');node.className='bot-block';const name=document.createElement('div');name.className='bot-name';name.textContent='POLIBOT';node.append(name,bubble)}$('chat').append(node);$('chat').scrollTop=$('chat').scrollHeight;return node;}
+async function post(path,body={}){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||'Serverfehler');return d;}
+function controls(){const disabled=busy||ended||videoPending||Date.now()>=deadline;$('message').disabled=disabled;$('send').disabled=disabled;$('message').placeholder=videoPending?'Bitte sieh dir zunächst das Video vollständig an.':'Hier tippen...';}
+function addVideo(url,node){
+    videoPending=true; controls();
+    const video=document.createElement('video');
+    video.src=url; video.controls=true; video.playsInline=true; video.preload='metadata';
+    video.style.cssText='display:block;width:100%;max-width:450px;aspect-ratio:16/9;margin-top:12px;border-radius:8px;background:#222';
+    const status=document.createElement('p'); status.textContent='Bitte sieh dir das Video vollständig an.';
+    video.addEventListener('ended',()=>{videoPending=false;status.textContent='';controls();});
+    video.addEventListener('error',()=>{status.textContent='Video konnte nicht geladen werden. Bitte versuche es erneut oder beende die Teilnahme.';});
+    node.querySelector('.bot-message').append(video,status);
+    $('chat').scrollTop=$('chat').scrollHeight;
+}
+function go(){if(surveyUrl)window.location.assign(surveyUrl);}
+function complete(reply){if(ended)return;ended=true;clearInterval(interval);$('clock').textContent='00:00';if(reply)add('assistant',reply);$('form').hidden=true;$('continue-box').hidden=false;document.querySelector('footer').classList.add('footer-ended');if(!surveyUrl){$('continue').disabled=true;$('continue').textContent='Gespräch beendet';}else redirectTimer=setTimeout(go,5000);}
+async function finish(){if(busy||ended)return;busy=true;controls();try{const d=await post('/finish');complete(d.reply);}catch(e){add('assistant','Der Abschluss konnte nicht gespeichert werden. Bitte warte auf einen erneuten Versuch.');}finally{busy=false;controls();}}
+let lastFinish=0;
+function tick(){const s=Math.max(0,Math.ceil((deadline-Date.now())/1000));$('clock').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');controls();if(!s&&!busy&&!ended&&Date.now()-lastFinish>5000){lastFinish=Date.now();finish();}}
+$('begin').onclick=async()=>{$('begin').disabled=true;try{const d=await post('/start');$('participant-id').textContent=d.vp_id ? 'VP-ID: '+d.vp_id+' (Datei: '+d.vp_id+'.json)' : 'VP-ID: nicht vom Server übermittelt';deadline=Date.now()+d.time_left*1000;$('start').hidden=true;$('page').hidden=false;add('assistant',d.greeting);interval=setInterval(tick,250);tick();}catch(e){$('start-error').textContent=e.message;$('begin').disabled=false;}};
+$('form').onsubmit=async e=>{e.preventDefault();const text=$('message').value;if(!text.trim()||busy||ended||videoPending||Date.now()>=deadline)return;busy=true;controls();const user=add('user',text);$('message').value='';const typing=add('assistant','...');try{const d=await post('/send',{message:text});if(d.vp_id)$('participant-id').textContent='VP-ID: '+d.vp_id+' (Datei: '+d.vp_id+'.json)';typing.remove();if(d.ended){complete(d.reply);}else {const node=add('assistant',d.reply);if(d.show_video&&d.video_url)addVideo(d.video_url,node);}}catch(e){typing.remove();user.remove();$('message').value=text;add('assistant',e.message||'Nachricht konnte nicht verarbeitet werden. Bitte versuche es erneut.');}finally{busy=false;controls();tick();if(!$('message').disabled)$('message').focus();}};
+$('help').onclick=()=>{$('overlay').hidden=false;$('close').focus();};$('close').onclick=()=>{$('overlay').hidden=true;$('help').focus();};$('overlay').onclick=e=>{if(e.target===$('overlay'))$('close').click();};document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('overlay').hidden)$('close').click();});$('continue').onclick=go;
+function viewport(){const v=window.visualViewport;document.documentElement.style.setProperty('--chat-height',`${v?v.height:innerHeight}px`);document.documentElement.style.setProperty('--chat-top',`${v?v.offsetTop:0}px`);}window.addEventListener('resize',viewport);window.visualViewport?.addEventListener('resize',viewport);window.visualViewport?.addEventListener('scroll',viewport);viewport();
+</script></body></html>
