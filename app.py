@@ -721,7 +721,7 @@ def send():
         if skip_video:
             reply = reply.rstrip().removesuffix("##KEIN_VIDEO##").rstrip()
         show_video = is_first_message and not skip_video and not is_final_reply
-        video_url = url_for("static", filename="Video final/Start_Emotional.mp4") if show_video else None
+        video_url = url_for("static", filename="Video_final/Start_Emotional.mp4") if show_video else None
 
         # Originalnachrichten speichern
         chat_history.append({
