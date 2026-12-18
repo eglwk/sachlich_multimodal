@@ -28,7 +28,7 @@
     <h2>Bereit für das Gespräch?</h2>
     <p class="start-description">Im nächsten Schritt beginnst du ein Gespräch mit POLIBOT.</p>
     <div class="start-info">
-      <div class="start-info-item"><span>◷</span><p>Für das Gespräch stehen dir insgesamt 8 Minuten einschließlich der Videos zur Verfügung.</p></div>
+      <div class="start-info-item"><span>◷</span><p>Für das Gespräch stehen dir insgesamt 10 Minuten einschließlich der Videos zur Verfügung.</p></div>
       <div class="start-info-item"><span>▤</span><p>Du kannst deine Nachrichten frei formulieren.</p></div>
       <div class="start-info-item"><span>?</span><p>Über das Fragezeichen erhältst du jederzeit Hilfe.</p></div>
     </div>
@@ -42,7 +42,7 @@
     <div class="chat-brand"><h1>POLIBOT</h1></div>
     <div class="header-right">
       <button class="timer" type="button" aria-label="Verbleibende Zeit">
-        <span>⏱</span><div><strong id="clock">08:00</strong><small id="clock-label">Verbleibende Zeit</small></div>
+        <span>⏱</span><div><strong id="clock">10:00</strong><small id="clock-label">Verbleibende Zeit</small></div>
       </button>
       <button class="help" id="help" aria-label="Hilfe">?</button>
     </div>
@@ -71,7 +71,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const surveyUrl = {{ survey_url|tojson }};
-let state = null, lastRevision = -1, lastServerTime = -1, remainingAtSync = 480, syncAt = performance.now();
+let state = null, lastRevision = -1, lastServerTime = -1, remainingAtSync = 600, syncAt = performance.now();
 let polling = false, sending = false, aborting = false, completed = false, interval = null, redirectTimer = null;
 let draftRequest = null, typing = null, sendToken = null;
 const messageNodes = new Map(), players = new Map();
@@ -392,3 +392,4 @@ viewport();
 </script>
 </body>
 </html>
+
