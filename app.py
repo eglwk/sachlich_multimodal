@@ -23,7 +23,7 @@ app.config["SESSION_COOKIE_SAMESITE"] = "None"
 app.config["SESSION_COOKIE_PARTITIONED"] = True
 app.config["SESSION_COOKIE_NAME"] = "chatbot_session_v3"
 
-MAX_CHAT_SECONDS = 8 * 60
+MAX_CHAT_SECONDS = 10 * 60
 
 
 # -----------------------------
@@ -318,7 +318,7 @@ SYSTEM_PROMPT = (
     "ARGUMENTVIDEOS:\n"
     "- Es stehen genau drei sachliche Argumentvideos zur Verfügung: INVESTITIONEN (Investitionen, Prioritäten, Planungs- und Umsetzungskapazitäten), GENERATIONEN (Generationengerechtigkeit, langfristiger Haushalt und Zinslasten) und KRISEN (staatliche Handlungsfähigkeit in Krisenzeiten, Ausnahmeregeln und finanzielle Spielräume).\n"
     "- Die Anwendung übermittelt dir den Stand der Interaktionszeit, bereits eingeblendete Videos und die noch zulässigen Video-IDs als separate Systemnachricht. Verlasse dich nur auf diesen Zustand und berechne die Zeit nicht selbst.\n"
-    "- Spätestens nach 120 Sekunden Gesamtinteraktionszeit soll mindestens eines der drei Argumentvideos eingeblendet sein, spätestens nach 240 Sekunden mindestens zwei und spätestens nach 360 Sekunden alle drei. Die insgesamt acht Minuten laufen ab Gesprächsstart ohne Unterbrechung, auch während aller Videos. Die Videowiedergabe zählt zur Gesamtinteraktionszeit. Nach acht Minuten endet das Gespräch auch bei laufendem Video.\n"
+    "- Spätestens nach 180 Sekunden Gesamtinteraktionszeit soll mindestens eines der drei Argumentvideos eingeblendet sein, spätestens nach 360 Sekunden mindestens zwei und spätestens nach 540 Sekunden alle drei. Die insgesamt zehn Minuten laufen ab Gesprächsstart ohne Unterbrechung, auch während aller Videos. Die Videowiedergabe zählt zur Gesamtinteraktionszeit. Wenn bereits früher ein Argumentvideo eingeblendet wurde, soll das nächste noch offene Argumentvideo spätestens 180 Sekunden nach dessen Einblendung folgen; die absoluten Fristen gelten weiterhin. Nach zehn Minuten endet das Gespräch auch bei laufendem Video.\n"
     "- Wähle die Reihenfolge der drei Argumentvideos nach inhaltlicher Passung. Du darfst ein noch nicht gezeigtes Video auch früher vorschlagen, wenn es direkt an den Gesprächsverlauf anknüpft. Es gibt keine feste Themenreihenfolge.\n"
     "- Nutze eine Gelegenheit für ein noch offenes Argumentvideo, wenn es zur aktuellen Frage, Position oder zu einem zuvor genannten Argument passt. Wenn ein Video fällig wird, führe mit einem sachlich nachvollziehbaren Übergang zu einem noch offenen Thema hin, statt nur weiter auf eine passende Nutzernachricht zu warten. Wiederhole niemals ein bereits gezeigtes Video. Zeige jeweils höchstens ein Video pro Antwort.\n"
     "- Leite jedes Argumentvideo durch ein bis zwei kurze textbasierte Sätze ein: Greife zunächst die aktuelle Aussage bzw. den bisherigen Gesprächsverlauf auf und leite dann zum Thema des Videos über. Wenn es passt, verwende eine natürliche Überleitung wie \"Dazu habe ich dir ein kurzes Video erstellt, das diesen Zusammenhang erklärt.\" Gib das vollständige Argument des Videos nicht bereits im Text wieder und stelle vorher keine zusätzliche Frage.\n"
@@ -561,7 +561,8 @@ VIDEO_FILES = {
     "KRISEN": "Video_final/Handlungsfaehigkeit_Krisenzeiten_Sachlich.mp4",
 }
 ARGUMENTS = ("INVESTITIONEN", "GENERATIONEN", "KRISEN")
-ARGUMENT_DEADLINES = (120, 240, 360)
+ARGUMENT_DEADLINES = (180, 360, 540)
+MAX_VIDEO_INTERVAL_SECONDS = 180
 MODEL_STALE_SECONDS = 65
 GREETING = "Hallo, ich bin PoliBot, ein politischer Chatbot zum Thema Schuldenbremse. Hast du schon einmal von der Schuldenbremse gehört, und wie stehst du dazu?"
 CLOSING = ("Vielen Dank für deine Teilnahme am Chatbot-Gespräch!\n"
@@ -618,7 +619,15 @@ def due_count(state, now=None):
 
 
 def requires_argument(state, now=None):
-    return len(ARGUMENTS) - len(open_arguments(state)) < due_count(state, now)
+    outstanding = open_arguments(state)
+    if not outstanding:
+        return False
+    if len(ARGUMENTS) - len(outstanding) < due_count(state, now):
+        return True
+    # Auch bei einer frühen Einblendung höchstens drei Minuten bis zum nächsten Video.
+    offered = [state["videos"][vid]["offered_at"] for vid in ARGUMENTS if vid in state["videos"]]
+    now = time.time() if now is None else now
+    return bool(offered) and now - max(offered) >= MAX_VIDEO_INTERVAL_SECONDS
 
 
 def runtime_context(state):
@@ -697,7 +706,7 @@ def end_state(state, reason, reply):
     state["inflight_since"] = None
     state["history"].append(message("assistant", reply))
     state["history"].append(message(
-        "system", "CHAT_ENDED_AFTER_8_MINUTES" if reason == "time_elapsed" else "CHAT_ABORTED",
+        "system", "CHAT_ENDED_AFTER_10_MINUTES" if reason == "time_elapsed" else "CHAT_ABORTED",
         reason=reason, elapsed_total_seconds=round(state["ended_elapsed"], 3)))
 
 
@@ -1079,7 +1088,7 @@ def video_event():
 
 @app.route("/finish", methods=["POST"])
 def finish_chat():
-    # Normalerweise beendet /video_due nach acht Minuten Gesamtzeit automatisch.
+    # Normalerweise beendet /video_due nach zehn Minuten Gesamtzeit automatisch.
     try:
         entry = current_entry()
         if not entry:
