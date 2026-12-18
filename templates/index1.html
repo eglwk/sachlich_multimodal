@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>POLIBOT</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='polibot.css') }}">
+  <style>
+    .chat-brand{min-width:0;margin-left:20px;display:flex;flex-direction:column;justify-content:center}
+    .page header .chat-brand h1{margin:0;line-height:1.1}
+    .participant-label{display:block;flex:0 0 auto;min-height:28px;padding:5px 16px;background:#EDE9E3;color:#302D2A;font:600 14px/18px Arial,sans-serif;overflow-wrap:anywhere}
+    .stimulus-video{display:block;width:100%;max-width:450px;aspect-ratio:16/9;margin-top:12px;border-radius:8px;background:#222}
+    .bot-message:has(.stimulus-video){width:100%;max-width:100%}
+    .video-status{font-size:13px;margin:6px 0 0;white-space:normal}
+    .video-retry,.abort-button{padding:7px 12px;border-radius:8px;border:1px solid #514A43;background:#F7F5F2;color:#302D2A;font-size:13px;cursor:pointer}
+    .video-retry{margin-top:7px}
+    .chat-notice{display:block;flex:0 0 auto;padding:5px 16px;background:#EDE9E3;color:#8b0000;font:14px/1.3 Arial,sans-serif}
+    .abort-bar{display:flex;justify-content:flex-end;flex:0 0 auto;padding:4px 12px;background:#9F9C8B}
+    .abort-button:disabled{opacity:.5;cursor:not-allowed}
+    [hidden]{display:none!important}
+    @media(max-width:600px){.chat-brand{margin-left:10px}.page header .chat-brand h1{font-size:18px}.participant-label{font-size:12px}.stimulus-video{max-width:100%}}
+  </style>
+</head>
+<body>
+<div class="start-page" id="start">
+  <header class="start-header"><h1>POLIBOT</h1></header>
+  <div class="start-content"><div class="start-card">
+    <h2>Bereit für das Gespräch?</h2>
+    <p class="start-description">Im nächsten Schritt beginnst du ein Gespräch mit POLIBOT.</p>
+    <div class="start-info">
+      <div class="start-info-item"><span>◷</span><p>Für das Gespräch stehen dir insgesamt 8 Minuten einschließlich der Videos zur Verfügung.</p></div>
+      <div class="start-info-item"><span>▤</span><p>Du kannst deine Nachrichten frei formulieren.</p></div>
+      <div class="start-info-item"><span>?</span><p>Über das Fragezeichen erhältst du jederzeit Hilfe.</p></div>
+    </div>
+    <button class="start-button" id="begin">Gespräch starten →</button>
+    <p class="start-note">Die Zeit beginnt nach dem Gesprächsstart.</p>
+    <p id="start-error" class="status-error" role="alert"></p>
+  </div></div>
+</div>
+<div class="page" id="page" hidden>
+  <header>
+    <div class="chat-brand"><h1>POLIBOT</h1></div>
+    <div class="header-right">
+      <button class="timer" type="button" aria-label="Verbleibende Zeit">
+        <span>⏱</span><div><strong id="clock">08:00</strong><small id="clock-label">Verbleibende Zeit</small></div>
+      </button>
+      <button class="help" id="help" aria-label="Hilfe">?</button>
+    </div>
+  </header>
+  <div id="participant-id" class="participant-label" role="status">VP-ID: wird geladen</div>
+  <main><div class="chat" id="chat" role="log" aria-live="polite"></div></main>
+  <div id="notice" class="chat-notice" role="status" hidden></div>
+  <footer>
+    <form class="input-container" id="form">
+      <input id="message" placeholder="Hier tippen..." aria-label="Nachricht" autocomplete="off">
+      <button id="send" type="submit" aria-label="Nachricht senden">➤</button>
+    </form>
+    <div class="continue-container" id="continue-box" hidden><button class="continue-button" id="continue">Weiter zur Studie →</button></div>
+  </footer>
+  <div class="abort-bar" id="abort-bar"><button type="button" class="abort-button" id="abort">Gespräch beenden</button></div>
+</div>
+<div class="help-overlay" id="overlay" hidden>
+  <div class="help-popup" role="dialog" aria-modal="true" aria-label="Hilfe">
+    <button class="help-close" id="close" aria-label="Hilfe schließen">×</button>
+    <h2>Hilfe</h2>
+    <p>Schreibe deine Nachricht in das Eingabefeld und sende sie mit dem Pfeil ab.</p>
+    <p>Wenn ein Video erscheint, sieh es dir bitte vollständig an. Die Gesprächszeit läuft während des Videos weiter. Anschließend kannst du weiterschreiben, sofern noch Zeit verbleibt.</p>
+    <p>Die verbleibende Zeit wird dir oben rechts angezeigt. Du kannst das Gespräch jederzeit über „Gespräch beenden“ verlassen.</p>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const surveyUrl = {{ survey_url|tojson }};
+let state = null, lastRevision = -1, lastServerTime = -1, remainingAtSync = 480, syncAt = performance.now();
+let polling = false, sending = false, aborting = false, completed = false, interval = null, redirectTimer = null;
+let draftRequest = null, typing = null, sendToken = null;
+const messageNodes = new Map(), players = new Map();
+
+function notice(text = '') {
+    $('notice').textContent = text;
+    $('notice').hidden = !text;
+}
+
+async function api(path, body) {
+    const opts = {cache:'no-store', credentials:'same-origin'};
+    if (body !== undefined) {
+        opts.method = 'POST';
+        opts.headers = {'Content-Type':'application/json'};
+        opts.body = JSON.stringify(body);
+    }
+    const response = await fetch(path, opts);
+    let data;
+    try { data = await response.json(); }
+    catch (_) { throw new Error('Der Server ist vorübergehend nicht erreichbar.'); }
+    if (!response.ok) {
+        const error = new Error(data.error || 'Serverfehler.');
+        error.status = response.status;
+        throw error;
+    }
+    return data;
+}
+
+function add(role, text) {
+    const bubble = document.createElement('div');
+    bubble.className = role === 'user' ? 'user-message' : 'bot-message';
+    bubble.textContent = role === 'user' ? text : String(text ?? '').trim();
+    let node = bubble;
+    if (role !== 'user') {
+        node = document.createElement('div');
+        node.className = 'bot-block';
+        const name = document.createElement('div');
+        name.className = 'bot-name';
+        name.textContent = 'POLIBOT';
+        node.append(name,bubble);
+    }
+    $('chat').append(node);
+    $('chat').scrollTop = $('chat').scrollHeight;
+    return node;
+}
+
+function remainingSeconds() {
+    if (!state || !state.clock_running) return Math.max(0, Math.ceil(remainingAtSync));
+    return Math.max(0, Math.ceil(remainingAtSync - (performance.now()-syncAt)/1000));
+}
+
+function controls() {
+    const waiting = !state || state.ended || state.pending_video || state.processing || sending || aborting ||
+        (state.clock_started && remainingSeconds() === 0);
+    $('message').disabled = !!waiting;
+    $('send').disabled = !!waiting;
+    $('message').placeholder = state?.pending_video
+        ? 'Bitte sieh dir zunächst das Video vollständig an.'
+        : 'Hier tippen...';
+    $('abort').disabled = aborting || completed || !state;
+}
+
+function tick() {
+    const s = remainingSeconds();
+    $('clock').textContent = String(Math.floor(s/60)).padStart(2,'0') + ':' + String(s%60).padStart(2,'0');
+    $('clock-label').textContent = 'Verbleibende Zeit';
+    if (state?.clock_started && s === 0 && !completed) {
+        for (const p of players.values()) {
+            p.video.pause();
+            p.video.controls = false;
+            p.retry.hidden = true;
+        }
+    }
+    controls();
+}
+
+function go() {
+    if (surveyUrl) window.location.assign(surveyUrl);
+}
+
+function complete(reason) {
+    if (completed) return;
+    completed = true;
+    clearInterval(interval);
+    if (typing) { typing.remove(); typing = null; }
+    $('form').hidden = true;
+    $('abort-bar').hidden = true;
+    $('continue-box').hidden = false;
+    document.querySelector('footer').classList.add('footer-ended');
+    for (const p of players.values()) {
+        p.video.pause();
+        p.video.controls = false;
+        p.retry.hidden = true;
+        p.status.textContent = '';
+    }
+    if (!surveyUrl) {
+        $('continue').disabled = true;
+        $('continue').textContent = 'Gespräch beendet';
+    } else if (reason === 'time_elapsed') {
+        redirectTimer = setTimeout(go,5000);
+    } else {
+        // Nach einem ausdrücklichen Abbruch keine automatische Weiterleitung.
+        $('continue').textContent = 'Weiter zur Studie (optional) →';
+    }
+    tick();
+}
+
+function apply(data) {
+    if (!data || !Array.isArray(data.messages)) return;
+    if (data.revision < lastRevision ||
+       (data.revision === lastRevision && data.server_time < lastServerTime)) return;
+    lastRevision = data.revision;
+    lastServerTime = data.server_time;
+    state = data;
+    remainingAtSync = data.time_left_exact ?? data.time_left;
+    syncAt = performance.now();
+    $('participant-id').textContent = 'VP-ID: ' + data.vp_id + ' (Datei: ' + data.vp_id + '.json)';
+    if (draftRequest && data.accepted_request_ids.includes(draftRequest.id)) {
+        draftRequest = null;
+        $('message').value = '';
+    }
+    // Ein serverseitig abgeschlossenes/ersetztes Ergebnis darf den Chat
+    // nicht bis zum Ende eines überholten HTTP-Aufrufs blockieren.
+    if (sending && !draftRequest && !data.processing) {
+        sending = false;
+        sendToken = null;
+    }
+    if (typing) { typing.remove(); typing = null; }
+    for (const msg of data.messages) {
+        let node = messageNodes.get(msg.id);
+        if (!node) {
+            node = add(msg.role, msg.content);
+            messageNodes.set(msg.id,node);
+        }
+        if (msg.video_id && !players.has(msg.video_id)) {
+            addVideo(msg,node);
+        }
+        if (msg.video_id) {
+            const p = players.get(msg.video_id);
+            if (msg.video_status === 'completed') {
+                p.video.pause(); p.video.controls = false;
+                p.status.textContent = 'Video vollständig angesehen.';
+                p.retry.hidden = true;
+            } else if (msg.video_status === 'aborted') {
+                p.video.pause(); p.video.controls = false; p.retry.hidden = true;
+                p.status.textContent = '';
+            }
+        }
+    }
+    if (data.processing && !data.pending_video && !data.ended) typing = add('assistant','...');
+    if (data.ended) complete(data.ended_reason);
+    tick();
+}
+
+function sendVideoEvent(p, event) {
+    const run = async () => {
+        if (completed || state?.pending_video !== p.id) return;
+        try {
+            apply(await api('/video_event',{video_id:p.id,event}));
+            if (event === 'ended' && !state?.ended) {
+                p.status.textContent = 'Video vollständig angesehen.';
+                p.retry.hidden = true;
+                if (!$('message').disabled) $('message').focus();
+            }
+        } catch (e) {
+            p.status.textContent = e.message + ' Bitte erneut versuchen.';
+            p.retry.hidden = false;
+            p.retry.textContent = 'Erneut versuchen';
+            p.retry.onclick = () => {
+                if (event === 'ended') {
+                    sendVideoEvent(p,'started');
+                    sendVideoEvent(p,'ended');
+                } else sendVideoEvent(p,event);
+            };
+        }
+    };
+    p.queue = p.queue.then(run,run);
+    return p.queue;
+}
+
+function addVideo(msg, node) {
+    const video = document.createElement('video');
+    video.className = 'stimulus-video';
+    video.src = msg.video_url;
+    video.controls = msg.video_status !== 'completed' && msg.video_status !== 'aborted';
+    video.playsInline = true;
+    video.preload = 'metadata';
+    video.disablePictureInPicture = true;
+    video.setAttribute('controlsList','nodownload noplaybackrate');
+    const status = document.createElement('p');
+    status.className = 'video-status';
+    status.textContent = 'Bitte sieh dir das Video vollständig an.';
+    const retry = document.createElement('button');
+    retry.type = 'button'; retry.className = 'video-retry'; retry.textContent = 'Video erneut laden'; retry.hidden = true;
+    const p = {id:msg.video_id, video, status, retry, queue:Promise.resolve(), maxWatched:0, lastTime:0, lastWall:performance.now()};
+    players.set(msg.video_id,p);
+    node.querySelector('.bot-message').append(video,status,retry);
+    if (msg.video_status === 'completed' || msg.video_status === 'aborted') return;
+
+    video.addEventListener('play',()=>{
+        if (completed || remainingSeconds() === 0 || state?.pending_video !== p.id) { video.pause(); return; }
+        p.lastWall=performance.now(); p.lastTime=video.currentTime;
+        sendVideoEvent(p,'started');
+    });
+    video.addEventListener('ratechange',()=>{if(video.playbackRate!==1)video.playbackRate=1;});
+    video.addEventListener('timeupdate',()=>{
+        const now=performance.now();
+        if (!video.seeking && !video.paused && video.currentTime <= p.lastTime+(now-p.lastWall)/1000+0.6)
+            p.maxWatched=Math.max(p.maxWatched,video.currentTime);
+        p.lastTime=video.currentTime; p.lastWall=now;
+    });
+    video.addEventListener('seeking',()=>{
+        // Bereits abgespielte Abschnitte dürfen erneut angesehen werden.
+        if (video.currentTime > p.maxWatched + 0.35) video.currentTime=p.maxWatched;
+    });
+    video.addEventListener('ended',()=>{
+        if (completed || state?.pending_video !== p.id) return;
+        if (Number.isFinite(video.duration) && p.maxWatched < video.duration-1.0) {
+            status.textContent='Bitte sieh dir auch den restlichen Abschnitt an.';
+            video.currentTime=p.maxWatched;
+            return;
+        }
+        status.textContent='Videowiedergabe abgeschlossen. Speichere...';
+        sendVideoEvent(p,'started');
+        sendVideoEvent(p,'ended');
+    });
+    video.addEventListener('error',()=>{
+        if (completed || state?.pending_video !== p.id) return;
+        sendVideoEvent(p,'error');
+        status.textContent='Das Video konnte nicht geladen werden.';
+        retry.hidden=false; retry.textContent='Video erneut laden';
+        retry.onclick=()=>{retry.hidden=true;status.textContent='Bitte sieh dir das Video vollständig an.';video.load();};
+    });
+    $('chat').scrollTop=$('chat').scrollHeight;
+    sendVideoEvent(p,'displayed');
+}
+
+async function poll() {
+    if (polling || completed || !state) return;
+    polling = true;
+    try {
+        apply(await api('/video_due',{}));
+        if (!draftRequest) notice('');
+    } catch (e) { notice(e.message); }
+    finally { polling = false; }
+}
+
+function openChat(data) {
+    $('start').hidden = true;
+    $('page').hidden = false;
+    apply(data);
+    if (!completed) {
+        // Die Uhr rendert viermal pro Sekunde, der Server entscheidet einmal pro Sekunde.
+        let previousPoll=0;
+        interval=setInterval(()=>{tick();if(Date.now()-previousPoll>=1000){previousPoll=Date.now();poll();}},250);
+    }
+}
+
+$('begin').onclick = async () => {
+    $('begin').disabled=true;
+    $('start-error').textContent='';
+    try { openChat(await api('/start',{})); }
+    catch(e){$('start-error').textContent=e.message;$('begin').disabled=false;}
+};
+
+$('form').onsubmit = async e => {
+    e.preventDefault();
+    if ($('message').disabled || !$('message').value.trim()) return;
+    const text = $('message').value;
+    if (!draftRequest || draftRequest.text !== text) {
+        const bytes=new Uint8Array(16); crypto.getRandomValues(bytes);
+        draftRequest={id:Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join(''),text};
+    }
+    const submitted=draftRequest;
+    sending=true; sendToken=submitted.id; controls(); notice('');
+    try {
+        apply(await api('/send',{message:submitted.text,request_id:submitted.id}));
+        if (draftRequest?.id === submitted.id) {
+            notice('Die Nachricht wurde noch nicht angenommen. Bitte versuche es erneut.');
+        }
+    } catch(e) { if (sendToken===submitted.id) notice(e.message); }
+    finally {
+        if (sendToken===submitted.id) {sending=false;sendToken=null;} controls(); poll();
+        if (!$('message').disabled) $('message').focus();
+    }
+};
+
+$('abort').onclick = async () => {
+    if (completed || aborting || !confirm('Möchtest du das Gespräch wirklich vorzeitig beenden?')) return;
+    aborting=true;controls();
+    try { apply(await api('/abort',{})); }
+    catch(e){notice(e.message);}
+    finally{aborting=false;controls();}
+};
+$('help').onclick=()=>{$('overlay').hidden=false;$('close').focus();};
+$('close').onclick=()=>{$('overlay').hidden=true;$('help').focus();};
+$('overlay').onclick=e=>{if(e.target===$('overlay'))$('close').click();};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('overlay').hidden)$('close').click();});
+$('continue').onclick=go;
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
+function viewport(){
+    const v=window.visualViewport;
+    document.documentElement.style.setProperty('--chat-height',`${v?v.height:innerHeight}px`);
+    document.documentElement.style.setProperty('--chat-top',`${v?v.offsetTop:0}px`);
+}
+window.addEventListener('resize',viewport);
+window.visualViewport?.addEventListener('resize',viewport);
+window.visualViewport?.addEventListener('scroll',viewport);
+viewport();
+
+// Eine angefangene Sitzung wird beim Reload wiederhergestellt.
+(async()=>{
+    $('begin').disabled=true;
+    try{const d=await api('/load_chat');if(d.active)openChat(d);}
+    catch(e){$('start-error').textContent=e.message;}
+    finally{$('begin').disabled=false;}
+})();
+</script>
+</body>
+</html>
